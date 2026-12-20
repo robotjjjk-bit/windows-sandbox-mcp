@@ -692,6 +692,17 @@ def serve_http(host, port):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     http_token = os.environ.get("SANDBOX_HTTP_TOKEN", "")
+    token_file = os.environ.get("SANDBOX_HTTP_TOKEN_FILE", "")
+    if not http_token and token_file:
+        # File may be a bare token or markdown containing a line
+        # "Bearer token: <token>" (e.g. a personal TOKEN.md).
+        text = open(token_file).read()
+        for line in text.splitlines():
+            if "Bearer token:" in line:
+                http_token = line.split("Bearer token:", 1)[1].strip().strip("`")
+                break
+        else:
+            http_token = text.strip()
     if host not in ("127.0.0.1", "localhost", "::1") and not http_token:
         raise SystemExit(
             "refusing to bind a non-loopback address without "
