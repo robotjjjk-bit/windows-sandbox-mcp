@@ -47,7 +47,7 @@ OUTPUT_DIR = os.environ.get("SANDBOX_OUTPUT_DIR", "sandbox-output")
 TOKEN = os.environ.get("GITHUB_TOKEN", "")
 HELPER = os.environ.get("SANDBOX_HELPER", "")
 API = "https://api.github.com"
-POLL_SECONDS = 10
+POLL_SECONDS = 3
 MAX_WAIT_SECONDS = 2 * 60 * 60
 MAX_OUTPUT_CHARS = 20000
 
