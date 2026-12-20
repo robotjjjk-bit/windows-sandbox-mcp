@@ -1,0 +1,89 @@
+name: windows-sandbox
+
+# Generic sandbox executor for the windows-sandbox MCP server.
+# Only users with write access to this repository can dispatch it.
+# WARNING: in a public repository the inputs, logs and artifacts of every
+# run are visible to everyone. Never send secrets or private data as input.
+
+on:
+  workflow_dispatch:
+    inputs:
+      command_b64:
+        description: "PowerShell command/script, base64-encoded (UTF-8)"
+        required: true
+        type: string
+      screenshot:
+        description: "Capture the desktop after the command finishes"
+        required: false
+        default: "false"
+        type: string
+      collect_glob:
+        description: "File name pattern to collect from the work dir, e.g. *.apk"
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  sandbox:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - name: Prepare sandbox directories
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path D:\sandbox\work, D:\sandbox\result | Out-Null
+          "runner=$env:RUNNER_NAME image=$env:ImageOS" | Out-File D:\sandbox\result\meta.txt
+
+      - name: Run command
+        shell: pwsh
+        working-directory: D:\sandbox\work
+        env:
+          COMMAND_B64: ${{ inputs.command_b64 }}
+        run: |
+          $script = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:COMMAND_B64))
+          $script | Out-File -Encoding utf8 D:\sandbox\command.ps1
+          $ErrorActionPreference = 'Continue'
+          & pwsh -NoProfile -ExecutionPolicy Bypass -File D:\sandbox\command.ps1 *>&1 |
+            Tee-Object -FilePath D:\sandbox\result\output.txt
+          $code = $LASTEXITCODE
+          if ($null -eq $code) { $code = 0 }
+          "$code" | Out-File -Encoding ascii D:\sandbox\result\exit_code.txt
+          Write-Host "sandbox exit code: $code"
+
+      - name: Screenshot desktop
+        if: ${{ always() && inputs.screenshot == 'true' }}
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          Start-Sleep -Seconds 2
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+          $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+          $gfx.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+          $bmp.Save('D:\sandbox\result\screenshot.png', [System.Drawing.Imaging.ImageFormat]::Png)
+          $gfx.Dispose(); $bmp.Dispose()
+
+      - name: Collect files
+        if: ${{ always() && inputs.collect_glob != '' }}
+        shell: pwsh
+        env:
+          COLLECT_GLOB: ${{ inputs.collect_glob }}
+        run: |
+          New-Item -ItemType Directory -Force -Path D:\sandbox\result\files | Out-Null
+          foreach ($pattern in ($env:COLLECT_GLOB -split ';')) {
+            if (-not $pattern.Trim()) { continue }
+            Get-ChildItem -Path D:\sandbox\work -Recurse -File -Filter $pattern.Trim() |
+              ForEach-Object {
+                Copy-Item $_.FullName -Destination D:\sandbox\result\files\ -Force
+                Write-Host "collected $($_.FullName) ($($_.Length) bytes)"
+              }
+          }
+
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sandbox-result-${{ github.run_id }}
+          path: D:\sandbox\result
+          if-no-files-found: warn
+          retention-days: 1
