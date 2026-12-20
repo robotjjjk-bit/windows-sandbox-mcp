@@ -55,6 +55,29 @@ set `collect_glob`; they land in `SANDBOX_OUTPUT_DIR/<run-id>/` locally.
 Optional env: `SANDBOX_WORKFLOW` (default `sandbox.yml`), `SANDBOX_REF`
 (default `main`), `SANDBOX_OUTPUT_DIR` (default `./sandbox-output`).
 
+## Remote endpoint (HTTP transport)
+
+For MCP clients that connect to a URL instead of spawning the server:
+
+```bash
+SANDBOX_REPO=your-name/your-repo \
+GITHUB_TOKEN=github_pat_... \
+SANDBOX_HTTP_TOKEN=$(openssl rand -hex 32) \
+python3 server.py --http --host 0.0.0.0 --port 8765
+```
+
+Clients POST MCP JSON-RPC to `/mcp` with header
+`Authorization: Bearer <SANDBOX_HTTP_TOKEN>`. `GET /` is a public health
+check (name/version/tool names only). Tool calls are rate-limited to
+20/minute per IP.
+
+**Never expose this endpoint without the bearer token.** The server
+refuses to bind a non-loopback address unless `SANDBOX_HTTP_TOKEN` is
+set: an unauthenticated public endpoint would give the whole internet
+arbitrary code execution on your GitHub account. Deploy it on any host
+that runs Python (a small VPS, Fly.io, Render, Railway, ...) and put
+TLS in front of it (the platform's HTTPS URL usually does this).
+
 ## Honest limits
 
 - **Not a persistent machine.** Each call is a fresh VM; nothing survives
