@@ -1,0 +1,1 @@
+{"mcpServers":{"windows-sandbox":{"args":["/path/to/windows-sandbox-mcp/server.py"],"command":"python3","env":{"GITHUB_TOKEN":"github_pat_...","SANDBOX_REPO":"your-name/your-repo"}}}}
