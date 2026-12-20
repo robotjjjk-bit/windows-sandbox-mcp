@@ -653,7 +653,7 @@ def handle(msg):
         return {"jsonrpc": "2.0", "id": msg_id, "result": {
             "protocolVersion": msg.get("params", {}).get("protocolVersion", "2024-11-05"),
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "windows-sandbox", "version": "0.2.0"},
+            "serverInfo": {"name": "windows-sandbox", "version": "0.3.0"},
         }}
     if method in ("notifications/initialized", "notifications/cancelled"):
         return None
@@ -675,7 +675,94 @@ def handle(msg):
     return None
 
 
+# ------------------------------------------------------------- HTTP transport
+# `python3 server.py --http [--host H] [--port P]` serves MCP JSON-RPC over
+# HTTP POST /mcp, for clients that connect to a remote endpoint instead of
+# spawning the server over stdio.
+#
+# Auth is mandatory for anything beyond loopback: set SANDBOX_HTTP_TOKEN and
+# clients must send `Authorization: Bearer <token>`. An unauthenticated
+# public endpoint would hand arbitrary code execution on your GitHub account
+# to the whole internet -- never deploy it that way. GET / is a public
+# health check that reveals only the server name, version and tool names.
+
+def serve_http(host, port):
+    import collections
+    import hmac
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    http_token = os.environ.get("SANDBOX_HTTP_TOKEN", "")
+    if host not in ("127.0.0.1", "localhost", "::1") and not http_token:
+        raise SystemExit(
+            "refusing to bind a non-loopback address without "
+            "SANDBOX_HTTP_TOKEN set (unauthenticated public exec endpoint)")
+    calls = collections.defaultdict(list)  # ip -> [timestamps], tools/call only
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            sys.stderr.write("%s %s\n" % (self.address_string(), fmt % args))
+
+        def _send(self, code, payload):
+            body = json.dumps(payload).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path in ("/", "/health"):
+                self._send(200, {"name": "windows-sandbox", "version": "0.3.0",
+                                 "transport": "http", "endpoint": "/mcp",
+                                 "auth": "bearer" if http_token else "none (loopback)",
+                                 "tools": [t["name"] for t in TOOLS]})
+            else:
+                self._send(404, {"error": "not found"})
+
+        def do_POST(self):
+            if self.path != "/mcp":
+                return self._send(404, {"error": "POST /mcp only"})
+            if http_token:
+                given = self.headers.get("Authorization", "")
+                if not hmac.compare_digest(given, f"Bearer {http_token}"):
+                    return self._send(401, {"error": "missing or wrong bearer token"})
+            length = int(self.headers.get("Content-Length") or 0)
+            if length <= 0 or length > 1_000_000:
+                return self._send(400, {"error": "bad request body"})
+            try:
+                msg = json.loads(self.rfile.read(length))
+            except json.JSONDecodeError:
+                return self._send(400, {"error": "invalid JSON"})
+            if isinstance(msg, dict) and msg.get("method") == "tools/call":
+                now = time.time()
+                bucket = [t for t in calls[self.client_address[0]]
+                          if now - t < 60]
+                if len(bucket) >= 20:
+                    return self._send(429, {"error": "rate limit: 20 tool calls/minute"})
+                bucket.append(now)
+                calls[self.client_address[0]] = bucket
+            response = handle(msg) if isinstance(msg, dict) else None
+            if response is None:
+                return self._send(202, {"ok": True})
+            self._send(200, response)
+
+    server = ThreadingHTTPServer((host, port), Handler)
+    sys.stderr.write(f"windows-sandbox MCP on http://{host}:{port}/mcp "
+                     f"(auth: {'bearer' if http_token else 'none, loopback only'})\n")
+    server.serve_forever()
+
+
 def main():
+    if "--http" in sys.argv:
+        host = "127.0.0.1"
+        port = int(os.environ.get("PORT", "8765"))
+        args = sys.argv[1:]
+        if "--host" in args:
+            host = args[args.index("--host") + 1]
+        if "--port" in args:
+            port = int(args[args.index("--port") + 1])
+        serve_http(host, port)
+        return
     for line in sys.stdin:
         line = line.strip()
         if not line:
